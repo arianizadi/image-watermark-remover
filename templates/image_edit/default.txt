@@ -1,0 +1,2 @@
+Apply the requested edit cleanly while preserving the subject identity, original framing, natural textures, and believable lighting. Avoid extra text, duplicate objects, and unrelated scene changes.
+

@@ -1,0 +1,2 @@
+"""OmniGen composite adapter."""
+

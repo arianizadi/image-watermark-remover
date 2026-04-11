@@ -1,0 +1,2 @@
+Use <img><|image_1|></img> as the identity reference and <img><|image_2|></img> as the Bee Movie scene reference. Create a bee character that clearly resembles the person from image 1, then place that character naturally into the composition, lighting, and visual style of image 2. Keep the Bee Movie scene recognizable, preserve the camera angle and environment from image 2, and avoid extra text, watermarks, duplicate characters, or unrelated background changes.
+

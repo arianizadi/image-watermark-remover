@@ -1,0 +1,7 @@
+.suite_state/
+.codex
+__pycache__/
+*.pyc
+.venv/
+input/
+output/

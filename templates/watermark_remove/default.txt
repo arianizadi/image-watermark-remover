@@ -1,0 +1,2 @@
+Remove all watermarks, text overlays, diagonal white lines, and logos from the image while preserving the background, lighting, texture, and original scene details.
+

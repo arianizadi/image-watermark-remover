@@ -1,0 +1,2 @@
+Use <img><|image_1|></img> as the identity reference and <img><|image_2|></img> as the scene and composition reference. Generate one cohesive image that places a subject resembling image 1 naturally into the world, framing, and lighting of image 2. Preserve the environment and overall composition from image 2 while making the subject read clearly as the main focus.
+

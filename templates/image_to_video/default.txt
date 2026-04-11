@@ -1,0 +1,2 @@
+Animate the source image into a short cinematic video while preserving the main subject identity and composition. Add subtle believable motion, keep the scene coherent across frames, and avoid flicker, warped anatomy, sudden camera jumps, and unwanted text.
+

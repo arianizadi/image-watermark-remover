@@ -1,0 +1,2 @@
+Animate the source image into a short cinematic clip with stable subject identity, smooth motion, and coherent camera movement. Avoid flicker, warped anatomy, unstable backgrounds, and unwanted text.
+

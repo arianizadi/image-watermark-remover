@@ -1,0 +1,2 @@
+Use the reference image or images to preserve the person's identity and facial likeness while restyling them according to the prompt. Keep the face recognizable, avoid changing age or ethnicity, and maintain realistic skin detail unless the prompt clearly asks for a stylized look.
+

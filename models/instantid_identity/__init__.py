@@ -1,0 +1,2 @@
+"""InstantID identity adapter."""
+

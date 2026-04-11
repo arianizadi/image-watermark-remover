@@ -1,0 +1,16 @@
+torch
+diffusers
+transformers
+accelerate
+pillow
+rich
+questionary>=2.0
+opencv-python
+insightface
+onnxruntime
+einops
+torchvision
+peft
+imageio
+imageio-ffmpeg
+safetensors
