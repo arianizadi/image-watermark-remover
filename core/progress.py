@@ -17,6 +17,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 from core.console import get_console
+from core.network import NetworkSampler
 from core.tui import (
     THEME,
     chrome_panel,
@@ -68,6 +69,7 @@ class SuiteProgress:
         self._live: Optional[Live] = None
         self._layout: Optional[Layout] = None
         self._narrow: bool = False
+        self._net_sampler = NetworkSampler()
 
         self._item_progress = Progress(
             SpinnerColumn(style=THEME["primary_name"]),
@@ -231,8 +233,16 @@ class SuiteProgress:
             pass
         if not self._narrow:
             try:
+                net_sample = self._net_sampler.sample()
+            except Exception:
+                net_sample = None
+            try:
                 self._layout["sidebar"].update(
-                    live_hardware_panel(self._current_hardware(), self._selected_gpus)
+                    live_hardware_panel(
+                        self._current_hardware(),
+                        self._selected_gpus,
+                        network=net_sample,
+                    )
                 )
             except KeyError:
                 pass

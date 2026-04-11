@@ -47,6 +47,8 @@ class ModelSpec:
     supports_video: bool = False
     experimental: bool = False
     visibility_note: str | None = None
+    hf_repos: tuple[str, ...] = ()
+    estimated_download_gb: float = 0.0
 
 
 @dataclass(frozen=True)

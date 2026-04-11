@@ -278,6 +278,36 @@ def ask_path(prompt: str, default: str | None = None, directories_only: bool = F
     return default or ""
 
 
+def wait_for_keypress(timeout: float = 0.5) -> bool:
+    """Non-blocking wait for any keypress. Returns True if a key was pressed."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        import select
+        import termios
+        import tty
+    except ImportError:
+        return False
+
+    fd = sys.stdin.fileno()
+    try:
+        old = termios.tcgetattr(fd)
+    except termios.error:
+        return False
+    try:
+        tty.setcbreak(fd)
+        ready, _, _ = select.select([fd], [], [], timeout)
+        if ready:
+            try:
+                os.read(fd, 16)
+            except OSError:
+                pass
+            return True
+        return False
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def press_to_continue(message: str = "press enter to continue") -> None:
     q = _questionary()
     if q is not None and is_interactive_tty():

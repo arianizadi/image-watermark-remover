@@ -40,6 +40,8 @@ class OmniGenCompositeAdapter(BaseAdapter):
             ),
         ),
         default_templates=DEFAULT_TEMPLATE_BY_TASK,
+        hf_repos=("Shitao/OmniGen-v1-diffusers",),
+        estimated_download_gb=15.0,
     )
 
     def run(self, request: RunRequest) -> RunResult:

@@ -30,6 +30,11 @@ class QwenImageEditAdapter(BaseAdapter):
             ),
         ),
         default_templates=DEFAULT_TEMPLATE_BY_TASK,
+        hf_repos=(
+            "Qwen/Qwen-Image-Edit-2511",
+            "prithivMLmods/Qwen-Image-Edit-2511-Object-Remover",
+        ),
+        estimated_download_gb=40.0,
     )
 
     def run(self, request: RunRequest) -> RunResult:

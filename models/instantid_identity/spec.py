@@ -29,6 +29,12 @@ class InstantIDIdentityAdapter(BaseAdapter):
             ),
         ),
         default_templates=DEFAULT_TEMPLATE_BY_TASK,
+        hf_repos=(
+            "InstantX/InstantID",
+            "diffusers/controlnet-canny-sdxl-1.0",
+            "stabilityai/stable-diffusion-xl-base-1.0",
+        ),
+        estimated_download_gb=16.0,
     )
 
     def availability(self, variant: VariantSpec, hardware: HardwareProfile, allow_experimental: bool) -> Availability:

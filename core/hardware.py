@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from core.locks import cleanup_stale_locks, locks_by_gpu
@@ -173,6 +175,116 @@ def _sort_gpus(gpus: list[GPUInfo], config: AppConfig) -> list[GPUInfo]:
             gpu.index,
         ),
     )
+
+
+def _read_cpu_totals() -> tuple[int, int] | None:
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as fh:
+            line = fh.readline()
+    except OSError:
+        return None
+    if not line.startswith("cpu "):
+        return None
+    parts = line.split()[1:]
+    try:
+        numbers = [int(p) for p in parts]
+    except ValueError:
+        return None
+    idle = numbers[3] + (numbers[4] if len(numbers) > 4 else 0)
+    total = sum(numbers)
+    return total, idle
+
+
+def read_cpu_usage(sample_ms: int = 200) -> float | None:
+    """Return current CPU usage as a percentage (0-100), sampled over `sample_ms`."""
+    first = _read_cpu_totals()
+    if first is None:
+        return None
+    time.sleep(sample_ms / 1000.0)
+    second = _read_cpu_totals()
+    if second is None:
+        return None
+    total_delta = second[0] - first[0]
+    idle_delta = second[1] - first[1]
+    if total_delta <= 0:
+        return 0.0
+    return max(0.0, min(100.0, 100.0 * (1.0 - idle_delta / total_delta)))
+
+
+def read_load_average() -> tuple[float, float, float] | None:
+    try:
+        return os.getloadavg()
+    except (OSError, AttributeError):
+        return None
+
+
+@dataclass
+class DiskUsage:
+    label: str
+    path: Path
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
+
+    @property
+    def used_fraction(self) -> float:
+        if self.total_bytes <= 0:
+            return 0.0
+        return self.used_bytes / self.total_bytes
+
+
+def scan_disk_usage(config=None) -> list[DiskUsage]:
+    """Return disk usage for the paths most relevant to the suite.
+
+    Includes the process cwd, the configured model cache dir, and the default output dir.
+    Deduplicates by the device (st_dev) so we don't show the same filesystem twice.
+    """
+    candidates: list[tuple[str, Path]] = []
+
+    cwd = Path.cwd()
+    candidates.append(("workspace", cwd))
+
+    if config is not None:
+        cache = getattr(config, "model_cache_dir", None)
+        if cache:
+            candidates.append(("model cache", Path(cache)))
+        output = getattr(config, "default_output_dir", None)
+        if output:
+            candidates.append(("output", Path(output)))
+
+    hf_default = Path.home() / ".cache" / "huggingface"
+    if hf_default.exists():
+        candidates.append(("hf cache", hf_default))
+
+    entries: list[DiskUsage] = []
+    seen_devices: set[int] = set()
+    for label, path in candidates:
+        probe = path
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        if not probe.exists():
+            continue
+        try:
+            device = probe.stat().st_dev
+        except OSError:
+            continue
+        if device in seen_devices:
+            continue
+        seen_devices.add(device)
+        try:
+            usage = shutil.disk_usage(str(probe))
+        except OSError:
+            continue
+        entries.append(
+            DiskUsage(
+                label=label,
+                path=probe,
+                total_bytes=usage.total,
+                used_bytes=usage.used,
+                free_bytes=usage.free,
+            )
+        )
+    return entries
 
 
 def _detect_system_ram_gb() -> float:

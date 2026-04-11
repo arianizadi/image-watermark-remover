@@ -9,6 +9,7 @@ from pathlib import Path
 from rich.table import Table
 
 from core import tui
+from core.cache_inventory import delete_revisions, format_bytes, summarize_models
 from core.completion import (
     BackRequested,
     SelectOption,
@@ -102,19 +103,37 @@ def _redraw(config, hardware, state: tui.SessionState) -> None:
     console.print()
 
 
+def _auto_scan(current_inputs: list[str], state: tui.SessionState) -> bool:
+    """Scan the current inputs into the session state. Returns True if scan found files."""
+    _ensure_input_dir(current_inputs)
+    try:
+        inputs, media_kind = expand_inputs(current_inputs)
+    except Exception:
+        state.inputs = list(current_inputs)
+        state.input_count = 0
+        state.media_kind = ""
+        return False
+    state.inputs = list(current_inputs)
+    state.input_count = len(inputs)
+    state.media_kind = media_kind
+    return state.input_count > 0
+
+
 def _run_interactive(args, config, hardware, adapters) -> int:
     console = get_console()
     current_inputs: list[str] = list(args.inputs) or ["./input"]
-    _ensure_input_dir(current_inputs)
 
     with console.screen(hide_cursor=False):
-        state = tui.SessionState(inputs=list(current_inputs))
+        state = tui.SessionState()
+        _auto_scan(current_inputs, state)
         while True:
             try:
                 hardware = inspect_hardware(config)
-                _redraw(config, hardware, state)
-                current_inputs = _choose_inputs(current_inputs, hardware, adapters, config, state)
-                state.inputs = list(current_inputs)
+                action, current_inputs = _main_menu(current_inputs, hardware, adapters, config, state)
+                if action == "quit":
+                    return 0
+                if action != "run":
+                    continue
                 prepared = _prepare_run(
                     args,
                     config,
@@ -124,8 +143,10 @@ def _run_interactive(args, config, hardware, adapters) -> int:
                     raw_inputs=current_inputs,
                     state=state,
                 )
+                _ensure_model_downloaded(config, hardware, adapters, prepared, state)
             except BackRequested:
-                state = tui.SessionState(inputs=list(current_inputs))
+                state = tui.SessionState()
+                _auto_scan(current_inputs, state)
                 continue
             except RuntimeError as exc:
                 _redraw(config, hardware, state)
@@ -155,7 +176,8 @@ def _run_interactive(args, config, hardware, adapters) -> int:
                 if action == "quit":
                     return 1
                 if action == "inputs":
-                    state = tui.SessionState(inputs=list(current_inputs))
+                    state = tui.SessionState()
+                    _auto_scan(current_inputs, state)
                     continue
             else:
                 state.status = "complete"
@@ -163,14 +185,15 @@ def _run_interactive(args, config, hardware, adapters) -> int:
                     title="Run Complete",
                     prompt="What next?",
                     options=[
-                        SelectOption("again", "Start another run", "Go back to input selection"),
+                        SelectOption("again", "Start another run", "Go back to the main menu"),
                         SelectOption("quit", "Quit", "Exit the suite"),
                     ],
                     default_index=0,
                 )
                 if action == "quit":
                     return 0
-                state = tui.SessionState(inputs=list(current_inputs))
+                state = tui.SessionState()
+                _auto_scan(current_inputs, state)
                 hardware = inspect_hardware(config)
 
 
@@ -313,60 +336,102 @@ def _execute_run(args, config, hardware, adapters, prepared: PreparedRun) -> Non
     console.print(tui.results_panel(result, manifest_path))
 
 
-def _choose_inputs(current_inputs, hardware, adapters, config, state: tui.SessionState) -> list[str]:
-    console = get_console()
+def _main_menu(current_inputs, hardware, adapters, config, state: tui.SessionState) -> tuple[str, list[str]]:
     while True:
         _redraw(config, hardware, state)
-        options = [
-            SelectOption("set", "Set input path", "Choose a different folder or file set"),
-            SelectOption("hardware", "View hardware", "Inspect CPU, RAM, and GPU availability"),
-            SelectOption("models", "View models", "See registered adapters and fit estimates"),
-            SelectOption("quit", "Quit", "Exit the suite"),
-        ]
-        if current_inputs:
-            options.insert(1, SelectOption("reload", "Reload current input", "Rescan the current folder or files"))
+
+        options: list[SelectOption] = []
+        inputs_valid = state.input_count > 0
+        default_index = 0
+
+        if inputs_valid:
+            options.append(
+                SelectOption(
+                    "run",
+                    "Start run",
+                    f"Process {state.input_count} {state.media_kind} file(s) from {current_inputs[0] if current_inputs else ''}",
+                )
+            )
+        else:
+            options.append(
+                SelectOption(
+                    "set",
+                    "Set input path",
+                    f"No files found in {current_inputs[0] if current_inputs else '(none)'}",
+                )
+            )
+            options.append(
+                SelectOption("reload", "Rescan current path", "Try reading the current input path again")
+            )
+
+        options.append(SelectOption("models", "Manage models", "View downloaded sizes, delete to free disk"))
+        options.append(SelectOption("settings", "Settings", "Input path, hardware info, diagnostics"))
+        options.append(SelectOption("quit", "Quit", "Exit the suite"))
+
         action = ask_select(
-            title="Action Menu",
-            prompt="Choose action",
+            title="Main Menu",
+            prompt="What now?",
             options=options,
-            default_index=1 if current_inputs else 0,
+            default_index=default_index,
         )
+
+        if action == "run":
+            return "run", current_inputs
         if action == "quit":
-            raise SystemExit(0)
-        if action == "hardware":
-            _redraw(config, hardware, state)
-            console.print(tui.hardware_card(hardware))
-            press_to_continue()
-            continue
+            return "quit", current_inputs
         if action == "models":
-            _redraw(config, hardware, state)
-            _print_models(adapters)
-            press_to_continue()
+            _run_model_manager(config, hardware, adapters, state)
+            continue
+        if action == "settings":
+            current_inputs = _settings_menu(current_inputs, hardware, config, state)
+            _auto_scan(current_inputs, state)
             continue
         if action == "set":
-            raw = ask_path(
-                "Folder or file path(s)",
-                default=current_inputs[0] if len(current_inputs) == 1 else "./input",
-            ).strip()
-            if not raw:
-                continue
-            current_inputs = shlex.split(raw)
-            state.inputs = list(current_inputs)
-        _ensure_input_dir(current_inputs)
-        try:
-            inputs, media_kind = expand_inputs(current_inputs)
-        except Exception as exc:
-            _redraw(config, hardware, state)
-            console.print(
-                tui.chrome_panel(str(exc), title="Input Problem", border_style=tui.THEME["warn_name"])
-            )
-            press_to_continue()
+            current_inputs = _prompt_input_path(current_inputs)
+            _auto_scan(current_inputs, state)
+            continue
+        if action == "reload":
+            _auto_scan(current_inputs, state)
             continue
 
-        state.inputs = list(current_inputs)
-        state.input_count = len(inputs)
-        state.media_kind = media_kind
+
+def _settings_menu(current_inputs, hardware, config, state: tui.SessionState) -> list[str]:
+    while True:
+        _redraw(config, hardware, state)
+        try:
+            action = ask_select(
+                title="Settings",
+                prompt="Choose",
+                options=[
+                    SelectOption("set", "Set input path", "Choose a different folder or file set"),
+                    SelectOption("hardware", "View hardware", "CPU, GPU, network diagnostics"),
+                    SelectOption("back", "Back", "Return to the main menu"),
+                ],
+                default_index=0,
+            )
+        except BackRequested:
+            return current_inputs
+
+        if action == "back":
+            return current_inputs
+        if action == "set":
+            current_inputs = _prompt_input_path(current_inputs)
+            _auto_scan(current_inputs, state)
+            continue
+        if action == "hardware":
+            _run_hardware_view(config, hardware, state)
+            continue
+
+
+def _prompt_input_path(current_inputs: list[str]) -> list[str]:
+    default = current_inputs[0] if len(current_inputs) == 1 else "./input"
+    try:
+        raw = ask_path("Folder or file path(s)", default=default).strip()
+    except BackRequested:
         return current_inputs
+    if not raw:
+        return current_inputs
+    return shlex.split(raw)
 
 
 def _prompt_for_task(tasks: list[TaskSpec], interactive: bool) -> str:
@@ -521,6 +586,387 @@ def _print_doctor(config, hardware) -> None:
         for gpu in hardware.gpus:
             detail_table.add_row(f"GPU {gpu.index}", describe_gpu(gpu, config))
         console.print(tui.chrome_panel(detail_table, title="GPU Details", border_style=tui.THEME["muted_name"]))
+
+
+def _run_model_manager(config, hardware, adapters, state) -> None:
+    console = get_console()
+    while True:
+        summaries, claimed, total = summarize_models(adapters, config)
+        _redraw(config, hardware, state)
+        console.print(tui.models_panel(summaries, claimed, total))
+        console.print()
+
+        options: list[SelectOption] = []
+        for summary in summaries:
+            if summary.is_downloaded:
+                detail = f"{format_bytes(summary.downloaded_bytes)} on disk"
+                options.append(
+                    SelectOption(summary.model_key, f"Delete {summary.label}", detail)
+                )
+        options.append(SelectOption("refresh", "Refresh", "Rescan the HF cache"))
+        options.append(SelectOption("back", "Back", "Return to the main menu"))
+
+        try:
+            action = ask_select(
+                title="Model Cache",
+                prompt="Choose action",
+                options=options,
+                default_index=len(options) - 1,
+            )
+        except BackRequested:
+            return
+
+        if action == "back":
+            return
+        if action == "refresh":
+            continue
+
+        target = next((s for s in summaries if s.model_key == action), None)
+        if target is None:
+            continue
+
+        _redraw(config, hardware, state)
+        repo_list = "\n".join(f"  - {entry.repo_id} ({format_bytes(entry.size_bytes)})" for entry in target.entries)
+        console.print(
+            tui.chrome_panel(
+                f"About to delete {len(target.entries)} repo(s) for {target.label}:\n\n{repo_list}\n\n"
+                f"Frees approximately {format_bytes(target.downloaded_bytes)}.",
+                title="Confirm Delete",
+                border_style=tui.THEME["danger_name"],
+            )
+        )
+        try:
+            confirm = ask_yes_no(f"Delete cached files for {target.label}?", default=False)
+        except BackRequested:
+            continue
+        if not confirm:
+            continue
+        hashes: list[str] = []
+        for entry in target.entries:
+            hashes.extend(entry.revision_hashes)
+        freed = delete_revisions(hashes, config)
+        _redraw(config, hardware, state)
+        console.print(
+            tui.chrome_panel(
+                f"Freed {format_bytes(freed)} from the HF cache.",
+                title="Done",
+                border_style=tui.THEME["success_name"],
+            )
+        )
+        press_to_continue()
+
+
+def _ensure_model_downloaded(config, hardware, adapters, prepared, state) -> None:
+    """Check that the selected model is downloaded; if not, pre-fetch it with a live view.
+
+    Validates disk space first and offers a smart cleanup flow if short.
+    """
+    from core.cache_inventory import (
+        directory_size,
+        format_bytes,
+        hf_cache_disk,
+        repo_cache_path,
+        repo_remote_size,
+        summarize_models,
+    )
+
+    adapter = get_adapter_by_key(adapters, prepared.candidate.model_key)
+    repos = list(adapter.spec.hf_repos)
+    if not repos:
+        return
+
+    summaries, _, _ = summarize_models(adapters, config)
+    target = next((s for s in summaries if s.model_key == adapter.spec.key), None)
+    if target and target.is_downloaded:
+        return
+
+    # Best-effort total from remote; fall back to spec estimate.
+    estimated_bytes = 0
+    per_repo_size: dict[str, int] = {}
+    for repo in repos:
+        remote = repo_remote_size(repo)
+        if remote:
+            per_repo_size[repo] = remote
+            estimated_bytes += remote
+    if estimated_bytes == 0:
+        estimated_bytes = int(adapter.spec.estimated_download_gb * (1024 ** 3))
+
+    disk = hf_cache_disk(config)
+    if disk is None:
+        return  # can't check; let the underlying download error if anything
+
+    safety_bytes = int(estimated_bytes * 1.05) + 512 * 1024 * 1024  # 5% + 512 MiB slack
+    if disk.free_bytes < safety_bytes:
+        cleaned = _handle_disk_shortage(
+            config=config,
+            hardware=hardware,
+            adapters=adapters,
+            state=state,
+            label=adapter.spec.label,
+            estimated_bytes=safety_bytes,
+            summaries=summaries,
+        )
+        if not cleaned:
+            raise BackRequested()
+
+    _run_download_view(
+        config=config,
+        hardware=hardware,
+        state=state,
+        adapter=adapter,
+        repos=repos,
+        per_repo_size=per_repo_size,
+        total_bytes=estimated_bytes,
+    )
+
+
+def _handle_disk_shortage(config, hardware, adapters, state, label, estimated_bytes, summaries) -> bool:
+    """Show the disk-shortage dialog and loop through cleanup until we have enough space.
+
+    Returns True if there is now enough free space, False if the user cancelled.
+    """
+    from core.cache_inventory import delete_revisions, format_bytes, hf_cache_disk
+
+    console = get_console()
+    while True:
+        disk = hf_cache_disk(config)
+        if disk is None or disk.free_bytes >= estimated_bytes:
+            return True
+
+        _redraw(config, hardware, state)
+        console.print(
+            tui.disk_shortage_panel(
+                label=label,
+                estimated_bytes=estimated_bytes,
+                free_bytes=disk.free_bytes,
+                cache_path=disk.path,
+            )
+        )
+
+        downloaded_summaries = [s for s in summaries if s.is_downloaded and s.model_key != state.__dict__.get("model_key_running", None)]
+        options = [
+            SelectOption("cleanup", "Smart cleanup", "Pick cached models to delete"),
+            SelectOption("cancel", "Cancel run", "Return to the main menu"),
+        ]
+        if not downloaded_summaries:
+            options = options[1:]  # no cleanup possible
+        try:
+            action = ask_select(
+                title="Free Up Space",
+                prompt="Choose",
+                options=options,
+                default_index=0,
+            )
+        except BackRequested:
+            return False
+
+        if action == "cancel":
+            return False
+        if action != "cleanup":
+            continue
+
+        checkbox_options = [
+            SelectOption(
+                value=s.model_key,
+                label=s.label,
+                detail=f"{format_bytes(s.downloaded_bytes)}  \u2022  est {s.estimated_gb:.0f} GiB",
+            )
+            for s in downloaded_summaries
+        ]
+        try:
+            picks = ask_checkbox(
+                "Models to delete",
+                checkbox_options,
+                defaults=[],
+                allow_empty=True,
+            )
+        except BackRequested:
+            continue
+        if not picks:
+            continue
+
+        hashes: list[str] = []
+        for summary in downloaded_summaries:
+            if summary.model_key not in picks:
+                continue
+            for entry in summary.entries:
+                hashes.extend(entry.revision_hashes)
+
+        freed = delete_revisions(hashes, config) if hashes else 0
+        _redraw(config, hardware, state)
+        console.print(
+            tui.chrome_panel(
+                f"Freed {format_bytes(freed)} from the HF cache.",
+                title="Cleanup complete",
+                border_style=tui.THEME["success_name"],
+            )
+        )
+        press_to_continue()
+
+        # Refresh summaries and loop to recheck disk space.
+        from core.cache_inventory import summarize_models as _summarize
+
+        summaries, _, _ = _summarize(adapters, config)
+
+
+def _run_download_view(config, hardware, state, adapter, repos, per_repo_size, total_bytes) -> None:
+    """Pre-fetch each HF repo with a rich.live progress view: bar, rate, ETA."""
+    import threading
+    import time
+
+    from rich.console import Group
+    from rich.live import Live
+    from rich.progress import (
+        BarColumn,
+        DownloadColumn,
+        Progress,
+        SpinnerColumn,
+        TextColumn,
+        TimeRemainingColumn,
+        TransferSpeedColumn,
+    )
+    from rich.text import Text
+
+    from core.cache_inventory import directory_size, repo_cache_path
+    from core.network import NetworkSampler
+
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:
+        return  # nothing we can do
+
+    console = get_console()
+    _redraw(config, hardware, state)
+
+    progress = Progress(
+        SpinnerColumn(style=tui.THEME["primary_name"]),
+        TextColumn("[bold " + tui.THEME["primary_name"] + "]{task.description}"),
+        BarColumn(complete_style=tui.THEME["primary_name"]),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+        expand=True,
+    )
+    sampler = NetworkSampler()
+
+    header = tui.chrome_panel(
+        Text.assemble(
+            ("Downloading model: ", tui.THEME["muted_name"]),
+            (adapter.spec.label, f"bold {tui.THEME['primary_name']}"),
+            (f"   \u2022   {len(repos)} repo(s)   \u2022   ~{total_bytes / (1024**3):.1f} GiB", tui.THEME["muted_name"]),
+        ),
+        title="Model Download",
+        border_style=tui.THEME["accent_name"],
+    )
+
+    error_box: dict[str, Exception | None] = {"error": None}
+
+    def worker(repo: str):
+        try:
+            kwargs = {
+                "repo_id": repo,
+                "resume_download": True,
+                "tqdm_class": None,
+            }
+            cache_dir = getattr(config, "model_cache_dir", None)
+            if cache_dir:
+                kwargs["cache_dir"] = str(cache_dir)
+            snapshot_download(**kwargs)
+        except Exception as exc:
+            error_box["error"] = exc
+
+    def render():
+        return Group(
+            header,
+            tui.live_hardware_panel(inspect_hardware(config), network=sampler.sample()),
+            progress,
+        )
+
+    with Live(render(), console=console, refresh_per_second=4, screen=False) as live:
+        for repo in repos:
+            remote_total = per_repo_size.get(repo, int(total_bytes / max(len(repos), 1)))
+            cache_path = repo_cache_path(repo, config=config)
+            initial = directory_size(cache_path) if cache_path else 0
+            task_id = progress.add_task(repo, total=remote_total, completed=0)
+
+            thread = threading.Thread(target=worker, args=(repo,), daemon=True)
+            thread.start()
+            while thread.is_alive():
+                if cache_path:
+                    current = max(directory_size(cache_path) - initial, 0)
+                    progress.update(task_id, completed=min(current, remote_total))
+                live.update(render())
+                time.sleep(0.3)
+            thread.join()
+            if error_box["error"] is not None:
+                raise RuntimeError(f"Download failed for {repo}: {error_box['error']}")
+            progress.update(task_id, completed=remote_total)
+            live.update(render())
+
+
+def _run_hardware_view(config, hardware, state) -> None:
+    from rich.console import Group
+    from rich.live import Live
+    from rich.text import Text
+
+    from core.cache_inventory import summarize_models
+    from core.completion import wait_for_keypress
+    from core.hardware import read_cpu_usage, read_load_average, scan_disk_usage
+    from core.network import NetworkSampler, run_speed_test
+
+    console = get_console()
+    _redraw(config, hardware, state)
+    console.print(
+        tui.chrome_panel(
+            "Running a one-time 25 MiB Cloudflare speed test, then streaming live stats...\npress any key to return",
+            title="Hardware & Diagnostics",
+            border_style=tui.THEME["accent_name"],
+        )
+    )
+
+    try:
+        speed_result = run_speed_test()
+    except KeyboardInterrupt:
+        speed_result = None
+
+    net_sampler = NetworkSampler()
+    net_sampler.sample()
+
+    adapters = build_registry()
+    _redraw(config, hardware, state)
+
+    hint = Text(
+        "press any key to return",
+        style=f"italic {tui.THEME['muted_name']}",
+    )
+
+    def build_view():
+        current_hw = inspect_hardware(config)
+        cpu_usage = read_cpu_usage(sample_ms=100)
+        load_avg = read_load_average()
+        disks = scan_disk_usage(config)
+        summaries, _, _ = summarize_models(adapters, config)
+        net_sample = net_sampler.sample()
+        card = tui.hardware_card(
+            current_hw,
+            cpu_usage=cpu_usage,
+            load_avg=load_avg,
+            speed_test=speed_result,
+            disks=disks,
+            model_summaries=summaries,
+            network_sample=net_sample,
+        )
+        return Group(card, hint)
+
+    try:
+        with Live(build_view(), console=console, refresh_per_second=4, screen=False) as live:
+            while True:
+                if wait_for_keypress(timeout=1.0):
+                    break
+                live.update(build_view())
+    except KeyboardInterrupt:
+        pass
 
 
 def _print_models(adapters) -> None:

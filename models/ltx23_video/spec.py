@@ -31,6 +31,8 @@ class LTX23VideoAdapter(BaseAdapter):
         default_templates=DEFAULT_TEMPLATE_BY_TASK,
         supports_video=True,
         experimental=True,
+        hf_repos=("Lightricks/LTX-2.3", "Lightricks/LTX-Video"),
+        estimated_download_gb=24.0,
     )
 
     def run(self, request: RunRequest) -> RunResult:

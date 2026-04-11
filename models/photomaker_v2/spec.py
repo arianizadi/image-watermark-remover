@@ -29,6 +29,12 @@ class PhotoMakerV2Adapter(BaseAdapter):
             ),
         ),
         default_templates=DEFAULT_TEMPLATE_BY_TASK,
+        hf_repos=(
+            "TencentARC/PhotoMaker-V2",
+            "TencentARC/t2i-adapter-sketch-sdxl-1.0",
+            "SG161222/RealVisXL_V4.0",
+        ),
+        estimated_download_gb=18.0,
     )
 
     def availability(self, variant: VariantSpec, hardware: HardwareProfile, allow_experimental: bool) -> Availability:
