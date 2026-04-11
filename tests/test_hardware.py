@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.hardware import gpu_is_busy, read_ram_usage, recommend_gpu_ids
+from core.hardware import gpu_is_busy, read_ram_usage, recommend_gpu_ids, summarize_model_placement
 from core.types import AppConfig, GPUInfo, HardwareProfile
 
 
@@ -76,6 +76,44 @@ class HardwareTests(unittest.TestCase):
         self.assertAlmostEqual(usage.used_gb, 0.5, places=3)
         self.assertAlmostEqual(usage.available_gb, 0.5, places=3)
         self.assertAlmostEqual(usage.used_fraction, 0.5, places=3)
+
+    def test_summarize_model_placement_uses_component_devices(self) -> None:
+        class FakeTensor:
+            def __init__(self, numel: int, element_size: int, device: str) -> None:
+                self._numel = numel
+                self._element_size = element_size
+                self.device = device
+
+            def numel(self) -> int:
+                return self._numel
+
+            def element_size(self) -> int:
+                return self._element_size
+
+        class FakeModule:
+            def __init__(self, tensors: list[FakeTensor]) -> None:
+                self._tensors = tensors
+
+            def named_parameters(self, recurse: bool = True):
+                return [(f"param_{index}", tensor) for index, tensor in enumerate(self._tensors)]
+
+            def named_buffers(self, recurse: bool = True):
+                return []
+
+        class FakePipeline:
+            def __init__(self) -> None:
+                gib = 1024 ** 3
+                self.components = {
+                    "transformer": FakeModule([FakeTensor(gib // 2, 4, "meta"), FakeTensor(gib // 4, 4, "cpu")]),
+                    "vae": FakeModule([FakeTensor(gib // 8, 4, "cuda:0")]),
+                    "tokenizer": object(),
+                }
+
+        lines = summarize_model_placement(FakePipeline(), offload_mode="sequential_cpu_offload", max_components=2)
+
+        self.assertEqual(lines[0], "mode: sequential_cpu_offload")
+        self.assertTrue(any("transformer:" in line and "meta/offloaded" in line for line in lines))
+        self.assertTrue(any("vae:" in line and "cuda:0" in line for line in lines))
 
 
 if __name__ == "__main__":

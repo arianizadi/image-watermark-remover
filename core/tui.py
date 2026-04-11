@@ -285,6 +285,8 @@ def config_card(config) -> Panel:
     table.add_column(style=THEME["text"])
     table.add_row("Cache", str(config.model_cache_dir or "default HF cache"))
     table.add_row("Output", str(config.default_output_dir))
+    tracing_mode = "live layer tracing" if config.enable_live_layer_tracing else "static placement snapshot"
+    table.add_row("Placement", tracing_mode)
     return chrome_panel(table, title="Paths", border_style=THEME["muted_name"])
 
 
@@ -438,6 +440,7 @@ def live_hardware_panel(
     network=None,
     cpu_usage: float | None = None,
     ram_usage=None,
+    placement_lines: Iterable[str] = (),
 ) -> Panel:
     selected_set = set(selected_gpus or [])
     table = Table.grid(padding=(0, 1), expand=True)
@@ -519,6 +522,13 @@ def live_hardware_panel(
             (f"  util {gpu.utilization_gpu}%", THEME["muted_name"]),
         )
         table.add_row(util_line)
+        table.add_row(Text(""))
+
+    placement_lines = list(placement_lines or [])
+    if placement_lines:
+        table.add_row(Text("Model placement", style=f"bold {THEME['primary_name']}"))
+        for line in placement_lines:
+            table.add_row(Text.assemble(("  ", ""), (line, THEME["muted_name"])))
         table.add_row(Text(""))
 
     if network is not None:

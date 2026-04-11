@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Callable, Literal, Protocol
 
 
 MediaKind = Literal["image", "video"]
+PlacementProvider = Callable[[], list[str]]
 
 
 class ProgressReporter(Protocol):
@@ -14,6 +15,8 @@ class ProgressReporter(Protocol):
     def item_advance(self, advance: int = 1, detail: str = "") -> None: ...
     def set_steps(self, total: int, label: str = "Steps") -> None: ...
     def step_update(self, completed: int, detail: str = "") -> None: ...
+    def set_placement_summary(self, lines: list[str]) -> None: ...
+    def set_placement_provider(self, provider: PlacementProvider | None) -> None: ...
     def note(self, message: str) -> None: ...
 
 
@@ -126,6 +129,7 @@ class AppConfig:
     allow_experimental_models: bool
     gpu_busy_memory_fraction: float
     gpu_busy_utilization_percent: int
+    enable_live_layer_tracing: bool = False
 
 
 @dataclass(frozen=True)

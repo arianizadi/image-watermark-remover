@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from core.hardware import configure_model_placement_reporting
 from core.types import RunRequest, RunResult
 from core.hf_assets import ensure_file, ensure_snapshot, load_module_from_path, push_sys_path
 from core.progress import build_diffusers_callback
@@ -102,23 +103,32 @@ def run_instantid_identity(request: RunRequest) -> RunResult:
     pipe.to(device)
     pipe.load_ip_adapter_instantid(str(face_adapter_path))
     pipe.set_ip_adapter_scale(0.8)
+    tracer = configure_model_placement_reporting(
+        pipe,
+        request.config,
+        progress,
+        offload_mode=request.variant.offload_mode,
+    )
+    try:
+        progress.stage("Running InstantID denoising")
+        callback = build_diffusers_callback(progress, total_steps=30, label="InstantID steps")
+        image = pipe(
+            prompt=request.prompt,
+            negative_prompt=NEGATIVE_PROMPT,
+            image_embeds=face_emb,
+            image=control_images if len(control_images) > 1 else control_images[0],
+            controlnet_conditioning_scale=control_scales if len(control_scales) > 1 else control_scales[0],
+            num_inference_steps=30,
+            guidance_scale=5.0,
+            callback_on_step_end=callback,
+        ).images[0]
 
-    progress.stage("Running InstantID denoising")
-    callback = build_diffusers_callback(progress, total_steps=30, label="InstantID steps")
-    image = pipe(
-        prompt=request.prompt,
-        negative_prompt=NEGATIVE_PROMPT,
-        image_embeds=face_emb,
-        image=control_images if len(control_images) > 1 else control_images[0],
-        controlnet_conditioning_scale=control_scales if len(control_scales) > 1 else control_scales[0],
-        num_inference_steps=30,
-        guidance_scale=5.0,
-        callback_on_step_end=callback,
-    ).images[0]
-
-    progress.stage("Saving output")
-    output_path = request.output_dir / "instantid_identity.png"
-    image.save(output_path)
+        progress.stage("Saving output")
+        output_path = request.output_dir / "instantid_identity.png"
+        image.save(output_path)
+    finally:
+        if tracer is not None:
+            tracer.close()
     notes = [
         f"Base model: {base_model}",
         "If likeness is weak, try a tighter face crop or a cleaner portrait as the first input.",

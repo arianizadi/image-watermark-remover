@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from core.hardware import configure_model_placement_reporting
 from core.types import RunRequest, RunResult
 from core.hf_assets import ensure_file, ensure_snapshot, load_module_from_path, push_sys_path
 
@@ -112,36 +113,45 @@ def run_photomaker_v2(request: RunRequest) -> RunResult:
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
     pipe.fuse_lora()
     pipe.to(device)
+    tracer = configure_model_placement_reporting(
+        pipe,
+        request.config,
+        progress,
+        offload_mode=request.variant.offload_mode,
+    )
+    try:
+        num_steps = 30
+        progress.set_steps(num_steps, label="PhotoMaker steps")
 
-    num_steps = 30
-    progress.set_steps(num_steps, label="PhotoMaker steps")
+        def legacy_callback(step_index, _timestep, _latents):
+            progress.step_update(step_index + 1)
 
-    def legacy_callback(step_index, _timestep, _latents):
-        progress.step_update(step_index + 1)
+        progress.stage("Running PhotoMaker V2")
+        id_embeds = torch.stack(id_embed_list)
+        generator = torch.Generator(device=device).manual_seed(42)
+        start_merge_step = min(max(int(num_steps * 0.3), 1), 30)
+        result = pipe(
+            prompt=prompt,
+            width=1024,
+            height=1024,
+            input_id_images=input_id_images,
+            negative_prompt=NEGATIVE_PROMPT,
+            num_images_per_prompt=1,
+            num_inference_steps=num_steps,
+            start_merge_step=start_merge_step,
+            generator=generator,
+            guidance_scale=5.0,
+            id_embeds=id_embeds,
+            callback=legacy_callback,
+            callback_steps=1,
+        ).images[0]
 
-    progress.stage("Running PhotoMaker V2")
-    id_embeds = torch.stack(id_embed_list)
-    generator = torch.Generator(device=device).manual_seed(42)
-    start_merge_step = min(max(int(num_steps * 0.3), 1), 30)
-    result = pipe(
-        prompt=prompt,
-        width=1024,
-        height=1024,
-        input_id_images=input_id_images,
-        negative_prompt=NEGATIVE_PROMPT,
-        num_images_per_prompt=1,
-        num_inference_steps=num_steps,
-        start_merge_step=start_merge_step,
-        generator=generator,
-        guidance_scale=5.0,
-        id_embeds=id_embeds,
-        callback=legacy_callback,
-        callback_steps=1,
-    ).images[0]
-
-    progress.stage("Saving output")
-    output_path = request.output_dir / "photomaker_v2.png"
-    result.save(output_path)
+        progress.stage("Saving output")
+        output_path = request.output_dir / "photomaker_v2.png"
+        result.save(output_path)
+    finally:
+        if tracer is not None:
+            tracer.close()
     notes = [
         f"Base model: {base_model}",
         "Prompts work best when the class word is followed by the PhotoMaker trigger token 'img'.",

@@ -18,6 +18,7 @@ from rich.progress import (
 )
 from core.console import get_console
 from core.network import NetworkSampler
+from core.types import PlacementProvider
 from core.tui import (
     THEME,
     chrome_panel,
@@ -41,6 +42,12 @@ class NullProgress:
         return None
 
     def step_update(self, completed: int, detail: str = "") -> None:
+        return None
+
+    def set_placement_summary(self, lines: list[str]) -> None:
+        return None
+
+    def set_placement_provider(self, provider: PlacementProvider | None) -> None:
         return None
 
     def note(self, message: str) -> None:
@@ -70,6 +77,8 @@ class SuiteProgress:
         self._layout: Optional[Layout] = None
         self._narrow: bool = False
         self._net_sampler = NetworkSampler()
+        self._placement_lines: list[str] = []
+        self._placement_provider: PlacementProvider | None = None
 
         self._item_progress = Progress(
             SpinnerColumn(style=THEME["primary_name"]),
@@ -186,6 +195,16 @@ class SuiteProgress:
     def step_update(self, completed: int, detail: str = "") -> None:
         self._step_progress.update(self._step_task_id, completed=completed, detail=detail)
 
+    def set_placement_summary(self, lines: list[str]) -> None:
+        with self._lock:
+            self._placement_lines = list(lines[:8])
+        self._refresh_layout()
+
+    def set_placement_provider(self, provider: PlacementProvider | None) -> None:
+        with self._lock:
+            self._placement_provider = provider
+        self._refresh_layout()
+
     def note(self, message: str) -> None:
         if self._live is not None:
             self._live.console.print(f"[dim]{message}[/dim]")
@@ -208,8 +227,8 @@ class SuiteProgress:
                 Layout(name="footer", size=7),
             )
             layout["body"].split_row(
-                Layout(name="stages", ratio=2),
-                Layout(name="sidebar", size=42),
+                Layout(name="stages", ratio=1),
+                Layout(name="sidebar", ratio=1),
             )
         layout["header"].update(run_header(self.title, self.subtitle))
         layout["footer"].update(chrome_panel(footer, title="Progress", border_style=THEME["muted_name"]))
@@ -244,6 +263,12 @@ class SuiteProgress:
             except Exception:
                 cpu_usage = None
                 ram_usage = None
+            placement_lines = list(self._placement_lines)
+            if self._placement_provider is not None:
+                try:
+                    placement_lines = list(self._placement_provider()[:8])
+                except Exception:
+                    placement_lines = list(self._placement_lines)
             try:
                 self._layout["sidebar"].update(
                     live_hardware_panel(
@@ -252,6 +277,7 @@ class SuiteProgress:
                         network=net_sample,
                         cpu_usage=cpu_usage,
                         ram_usage=ram_usage,
+                        placement_lines=placement_lines,
                     )
                 )
             except KeyError:
@@ -273,7 +299,8 @@ class SuiteProgress:
                 self._refresh_layout()
             except Exception:
                 pass
-            self._stop_event.wait(2.0)
+            interval = 0.5 if self._placement_provider is not None else 2.0
+            self._stop_event.wait(interval)
 
 
 def build_diffusers_callback(progress, total_steps: int, label: str):

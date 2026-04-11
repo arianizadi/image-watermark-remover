@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from rich.table import Table
@@ -20,7 +20,7 @@ from core.completion import (
     ask_yes_no,
     press_to_continue,
 )
-from core.config import load_or_init_config
+from core.config import load_or_init_config, save_config
 from core.console import get_console
 from core.hardware import describe_gpu, inspect_hardware, recommend_gpu_ids
 from core.locks import reserve_gpus
@@ -29,7 +29,7 @@ from core.prompts import load_template
 from core.registry import build_registry, get_adapter_by_key, list_candidates
 from core.runtime import ensure_output_dir, write_manifest
 from core.tasks import TASKS, expand_inputs, get_candidate_tasks
-from core.types import CandidateModel, RunRequest, TaskSpec
+from core.types import AppConfig, CandidateModel, RunRequest, TaskSpec
 
 
 RECOMMENDED_MODEL_BY_TASK = {
@@ -129,7 +129,7 @@ def _run_interactive(args, config, hardware, adapters) -> int:
         while True:
             try:
                 hardware = inspect_hardware(config)
-                action, current_inputs = _main_menu(current_inputs, hardware, adapters, config, state)
+                action, current_inputs, config = _main_menu(current_inputs, hardware, adapters, config, state)
                 if action == "quit":
                     return 0
                 if action != "run":
@@ -336,7 +336,7 @@ def _execute_run(args, config, hardware, adapters, prepared: PreparedRun) -> Non
     console.print(tui.results_panel(result, manifest_path))
 
 
-def _main_menu(current_inputs, hardware, adapters, config, state: tui.SessionState) -> tuple[str, list[str]]:
+def _main_menu(current_inputs, hardware, adapters, config, state: tui.SessionState) -> tuple[str, list[str], AppConfig]:
     while True:
         _redraw(config, hardware, state)
 
@@ -376,14 +376,14 @@ def _main_menu(current_inputs, hardware, adapters, config, state: tui.SessionSta
         )
 
         if action == "run":
-            return "run", current_inputs
+            return "run", current_inputs, config
         if action == "quit":
-            return "quit", current_inputs
+            return "quit", current_inputs, config
         if action == "models":
             _run_model_manager(config, hardware, adapters, state)
             continue
         if action == "settings":
-            current_inputs = _settings_menu(current_inputs, hardware, config, state)
+            current_inputs, config = _settings_menu(current_inputs, hardware, config, state)
             _auto_scan(current_inputs, state)
             continue
         if action == "set":
@@ -395,7 +395,7 @@ def _main_menu(current_inputs, hardware, adapters, config, state: tui.SessionSta
             continue
 
 
-def _settings_menu(current_inputs, hardware, config, state: tui.SessionState) -> list[str]:
+def _settings_menu(current_inputs, hardware, config, state: tui.SessionState) -> tuple[list[str], AppConfig]:
     while True:
         _redraw(config, hardware, state)
         try:
@@ -404,19 +404,34 @@ def _settings_menu(current_inputs, hardware, config, state: tui.SessionState) ->
                 prompt="Choose",
                 options=[
                     SelectOption("set", "Set input path", "Choose a different folder or file set"),
+                    SelectOption(
+                        "trace",
+                        f"Live layer tracing: {'on' if config.enable_live_layer_tracing else 'off'}",
+                        "Experimental per-layer hook tracing. Significantly slower when enabled.",
+                    ),
                     SelectOption("hardware", "View hardware", "CPU, GPU, network diagnostics"),
                     SelectOption("back", "Back", "Return to the main menu"),
                 ],
                 default_index=0,
             )
         except BackRequested:
-            return current_inputs
+            return current_inputs, config
 
         if action == "back":
-            return current_inputs
+            return current_inputs, config
         if action == "set":
             current_inputs = _prompt_input_path(current_inputs)
             _auto_scan(current_inputs, state)
+            continue
+        if action == "trace":
+            next_value = not config.enable_live_layer_tracing
+            if next_value and not ask_yes_no(
+                "Enable true live layer motion tracing? This hooks live module execution and can slow runs noticeably.",
+                default=False,
+            ):
+                continue
+            config = replace(config, enable_live_layer_tracing=next_value)
+            save_config(config)
             continue
         if action == "hardware":
             _run_hardware_view(config, hardware, state)

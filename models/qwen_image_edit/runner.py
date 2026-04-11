@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import multiprocessing as mp
+import threading
 import traceback
 from pathlib import Path
 
+from core.hardware import LiveLayerMotionTracer, summarize_model_placement
 from core.types import RunRequest, RunResult
 
 
@@ -33,6 +35,7 @@ def run_qwen_image_edit(request: RunRequest) -> RunResult:
             max_side=request.variant.recommended_resolution,
             cache_dir=request.config.model_cache_dir,
             progress=request.progress,
+            live_layer_tracing=request.config.enable_live_layer_tracing,
         )
     else:
         progress.stage("Launching multi-GPU workers")
@@ -44,6 +47,7 @@ def run_qwen_image_edit(request: RunRequest) -> RunResult:
             max_side=request.variant.recommended_resolution,
             cache_dir=request.config.model_cache_dir,
             progress=request.progress,
+            live_layer_tracing=request.config.enable_live_layer_tracing,
         )
         notes.append(f"Distributed {len(inputs)} image(s) across GPUs {gpu_ids}.")
 
@@ -58,6 +62,7 @@ def _process_multi_gpu(
     max_side: int,
     cache_dir: Path | None,
     progress,
+    live_layer_tracing: bool,
 ) -> list[Path]:
     context = mp.get_context("spawn")
     queue = context.Queue()
@@ -76,6 +81,7 @@ def _process_multi_gpu(
                 prompt,
                 max_side,
                 str(cache_dir) if cache_dir else None,
+                live_layer_tracing,
                 queue,
             ),
         )
@@ -93,6 +99,8 @@ def _process_multi_gpu(
             progress.item_advance(detail=f"GPU {payload['gpu_id']} finished {payload['name']}")
         elif event_type == "stage":
             progress.stage(payload["message"], detail=f"GPU {payload['gpu_id']}")
+        elif event_type == "placement":
+            progress.set_placement_summary(payload["lines"])
         elif event_type == "worker_done":
             active_workers -= 1
         elif event_type == "error":
@@ -115,6 +123,7 @@ def _worker_entry(
     prompt: str,
     max_side: int,
     cache_dir: str | None,
+    live_layer_tracing: bool,
     queue: mp.Queue,
 ) -> None:
     try:
@@ -127,6 +136,7 @@ def _worker_entry(
             max_side=max_side,
             cache_dir=Path(cache_dir) if cache_dir else None,
             progress=None,
+            live_layer_tracing=live_layer_tracing,
             queue=queue,
         )
         queue.put({"type": "worker_done", "gpu_id": gpu_id})
@@ -143,6 +153,7 @@ def _process_chunk(
     max_side: int,
     cache_dir: Path | None,
     progress,
+    live_layer_tracing: bool = False,
     queue: mp.Queue | None = None,
 ) -> list[Path]:
     import torch
@@ -160,40 +171,85 @@ def _process_chunk(
     pipe.enable_sequential_cpu_offload(device=device)
     if task == "watermark_remove":
         pipe.load_lora_weights(WATERMARK_LORA_ID)
+    tracer = None
+    placement_stop_event = None
+    placement_thread = None
+    live_progress_surface = progress is not None and progress.__class__.__name__ != "NullProgress"
+    if live_layer_tracing and (live_progress_surface or queue is not None):
+        tracer = LiveLayerMotionTracer(pipe, offload_mode="sequential_cpu_offload")
+        placement_lines = tracer.snapshot_lines()
+        if live_progress_surface:
+            progress.set_placement_provider(tracer.snapshot_lines)
+            progress.set_placement_summary(placement_lines)
+        if queue is not None:
+            queue.put({"type": "placement", "gpu_id": gpu_id, "lines": [f"worker gpu {gpu_id}"] + placement_lines})
+            placement_stop_event = threading.Event()
+            placement_thread = threading.Thread(
+                target=_emit_live_placement_updates,
+                args=(queue, gpu_id, tracer, placement_stop_event),
+                daemon=True,
+            )
+            placement_thread.start()
+    else:
+        placement_lines = summarize_model_placement(pipe, offload_mode="sequential_cpu_offload")
+        if progress is not None:
+            progress.set_placement_provider(None)
+            progress.set_placement_summary(placement_lines)
+        if queue is not None:
+            queue.put({"type": "placement", "gpu_id": gpu_id, "lines": [f"worker gpu {gpu_id}"] + placement_lines})
 
     output_paths: list[Path] = []
-    for raw_path in image_paths:
-        input_path = Path(raw_path)
-        if progress is not None:
-            progress.stage("Editing image", detail=input_path.name)
-        image = load_image(str(input_path))
-        width, height = image.size
-        if max(width, height) > max_side:
-            scale = max_side / max(width, height)
-            image = image.resize((int(width * scale), int(height * scale)))
+    try:
+        for raw_path in image_paths:
+            input_path = Path(raw_path)
+            if progress is not None:
+                progress.stage("Editing image", detail=input_path.name)
+            image = load_image(str(input_path))
+            width, height = image.size
+            if max(width, height) > max_side:
+                scale = max_side / max(width, height)
+                image = image.resize((int(width * scale), int(height * scale)))
 
-        result = pipe(
-            image=image,
-            prompt=prompt,
-            num_inference_steps=28,
-        ).images[0]
-        suffix = "clean" if task == "watermark_remove" else "edit"
-        output_path = output_dir / f"{input_path.stem}_{suffix}.png"
-        result.save(output_path)
-        output_paths.append(output_path)
-        if progress is not None:
-            progress.item_advance(detail=f"Saved {output_path.name}")
-        if queue is not None:
-            queue.put(
-                {
-                    "type": "item_done",
-                    "gpu_id": gpu_id,
-                    "name": input_path.name,
-                    "path": str(output_path),
-                }
-            )
+            result = pipe(
+                image=image,
+                prompt=prompt,
+                num_inference_steps=28,
+            ).images[0]
+            suffix = "clean" if task == "watermark_remove" else "edit"
+            output_path = output_dir / f"{input_path.stem}_{suffix}.png"
+            result.save(output_path)
+            output_paths.append(output_path)
+            if progress is not None:
+                progress.item_advance(detail=f"Saved {output_path.name}")
+            if queue is not None:
+                queue.put(
+                    {
+                        "type": "item_done",
+                        "gpu_id": gpu_id,
+                        "name": input_path.name,
+                        "path": str(output_path),
+                    }
+                )
+    finally:
+        if placement_stop_event is not None:
+            placement_stop_event.set()
+        if placement_thread is not None:
+            placement_thread.join(timeout=0.5)
+        if tracer is not None:
+            tracer.close()
 
     return output_paths
+
+
+def _emit_live_placement_updates(queue: mp.Queue, gpu_id: int, tracer: LiveLayerMotionTracer, stop_event: threading.Event) -> None:
+    while not stop_event.wait(0.5):
+        queue.put(
+            {
+                "type": "placement",
+                "gpu_id": gpu_id,
+                "lines": [f"worker gpu {gpu_id}"] + tracer.snapshot_lines(),
+            }
+        )
 
 
 def _split_round_robin(inputs: list[str], gpu_ids: list[int]) -> dict[int, list[str]]:

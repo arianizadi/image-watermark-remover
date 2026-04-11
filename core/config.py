@@ -8,6 +8,7 @@ from core.completion import ask_path, ask_text, ask_yes_no
 from core.settings import (
     CONFIG_HOME,
     CONFIG_PATH,
+    DEFAULT_ENABLE_LIVE_LAYER_TRACING,
     DEFAULT_GPU_BUSY_MEMORY_FRACTION,
     DEFAULT_GPU_BUSY_UTILIZATION_PERCENT,
     DEFAULT_OUTPUT_DIR,
@@ -41,6 +42,7 @@ def _default_config(path: Path) -> AppConfig:
         allow_experimental_models=False,
         gpu_busy_memory_fraction=DEFAULT_GPU_BUSY_MEMORY_FRACTION,
         gpu_busy_utilization_percent=DEFAULT_GPU_BUSY_UTILIZATION_PERCENT,
+        enable_live_layer_tracing=DEFAULT_ENABLE_LIVE_LAYER_TRACING,
     )
 
 
@@ -65,6 +67,9 @@ def _load_config_from_payload(path: Path, data: dict) -> AppConfig:
         gpu_busy_utilization_percent=int(
             data.get("gpu_busy_utilization_percent", DEFAULT_GPU_BUSY_UTILIZATION_PERCENT)
         ),
+        enable_live_layer_tracing=bool(
+            data.get("enable_live_layer_tracing", DEFAULT_ENABLE_LIVE_LAYER_TRACING)
+        ),
     )
 
 
@@ -75,6 +80,7 @@ def save_config(config: AppConfig, setup_complete: bool = True) -> None:
         "allow_experimental_models": config.allow_experimental_models,
         "gpu_busy_memory_fraction": config.gpu_busy_memory_fraction,
         "gpu_busy_utilization_percent": config.gpu_busy_utilization_percent,
+        "enable_live_layer_tracing": config.enable_live_layer_tracing,
         "_setup_complete": setup_complete,
     }
     config.config_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -130,6 +136,7 @@ def _run_first_run_setup() -> AppConfig:
         allow_experimental_models=allow_experimental,
         gpu_busy_memory_fraction=busy_memory_fraction,
         gpu_busy_utilization_percent=busy_utilization_percent,
+        enable_live_layer_tracing=DEFAULT_ENABLE_LIVE_LAYER_TRACING,
     )
 
     return config
