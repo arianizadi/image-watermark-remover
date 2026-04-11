@@ -218,6 +218,63 @@ def read_load_average() -> tuple[float, float, float] | None:
         return None
 
 
+@dataclass(frozen=True)
+class MemoryUsage:
+    total_gb: float
+    used_gb: float
+    available_gb: float
+
+    @property
+    def used_fraction(self) -> float:
+        if self.total_gb <= 0:
+            return 0.0
+        return self.used_gb / self.total_gb
+
+
+def read_ram_usage() -> MemoryUsage | None:
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.exists():
+        return None
+
+    try:
+        raw_lines = meminfo.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+
+    values_kb: dict[str, int] = {}
+    for line in raw_lines:
+        key, _, remainder = line.partition(":")
+        if not key or not remainder:
+            continue
+        try:
+            values_kb[key] = int(remainder.split()[0])
+        except (IndexError, ValueError):
+            continue
+
+    total_kb = values_kb.get("MemTotal")
+    if total_kb is None or total_kb <= 0:
+        return None
+
+    available_kb = values_kb.get("MemAvailable")
+    if available_kb is None:
+        available_kb = (
+            values_kb.get("MemFree", 0)
+            + values_kb.get("Buffers", 0)
+            + values_kb.get("Cached", 0)
+            + values_kb.get("SReclaimable", 0)
+            - values_kb.get("Shmem", 0)
+        )
+        available_kb = max(available_kb, 0)
+
+    used_kb = max(total_kb - available_kb, 0)
+    scale = 1024 ** 2
+    return MemoryUsage(
+        total_gb=total_kb / scale,
+        used_gb=used_kb / scale,
+        available_gb=available_kb / scale,
+    )
+
+
 @dataclass
 class DiskUsage:
     label: str
@@ -307,4 +364,3 @@ def _run_command(command: list[str], allow_failure: bool = False) -> str:
             return exc.stdout
         raise RuntimeError(exc.stderr.strip() or exc.stdout.strip() or str(exc)) from exc
     return completed.stdout
-

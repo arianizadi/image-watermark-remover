@@ -85,8 +85,8 @@ def get_questionary_style():
             ("qmark", f"fg:{THEME['primary']} bold"),
             ("question", "bold"),
             ("pointer", f"fg:{THEME['accent']} bold"),
-            ("highlighted", f"fg:#000000 bg:{THEME['primary']} bold"),
-            ("selected", "bold"),
+            ("highlighted", "noreverse"),
+            ("selected", "noreverse"),
             ("separator", f"fg:{THEME['muted']}"),
             ("instruction", f"fg:{THEME['muted']} italic"),
             ("answer", f"fg:{THEME['primary']} bold"),
@@ -432,13 +432,51 @@ def stage_table(stages: list[dict]) -> Table:
     return table
 
 
-def live_hardware_panel(hardware, selected_gpus: Iterable[int] = (), network=None) -> Panel:
+def live_hardware_panel(
+    hardware,
+    selected_gpus: Iterable[int] = (),
+    network=None,
+    cpu_usage: float | None = None,
+    ram_usage=None,
+) -> Panel:
     selected_set = set(selected_gpus or [])
     table = Table.grid(padding=(0, 1), expand=True)
     table.add_column()
 
+    if hardware:
+        cpu_title = Text.assemble(
+            ("CPU ", f"bold {THEME['primary_name']}"),
+            (f"{hardware.cpu_cores} cores", THEME["text"]),
+        )
+        table.add_row(cpu_title)
+
+        if cpu_usage is not None:
+            cpu_fraction = max(0.0, min(cpu_usage / 100.0, 1.0))
+            cpu_bar = _inline_bar(cpu_fraction, width=20)
+            cpu_line = Text.assemble(
+                ("  ", ""),
+                (cpu_bar, _bar_color(cpu_fraction)),
+                (f"  {cpu_usage:.0f}%", THEME["text"]),
+            )
+            table.add_row(cpu_line)
+
+        if ram_usage is not None:
+            ram_bar = _inline_bar(ram_usage.used_fraction, width=20)
+            ram_line = Text.assemble(
+                ("  ", ""),
+                (ram_bar, _bar_color(ram_usage.used_fraction)),
+                (f"  {ram_usage.used_gb:.1f}", THEME["text"]),
+                (f" / {ram_usage.total_gb:.1f} GiB RAM", THEME["muted_name"]),
+            )
+        else:
+            ram_line = Text.assemble(
+                ("  RAM ", THEME["muted_name"]),
+                (f"{hardware.ram_gb:.1f} GiB total", THEME["muted_name"]),
+            )
+        table.add_row(ram_line)
+
     if not hardware or not hardware.gpus:
-        table.add_row(Text("CPU only", style=THEME["warn_name"]))
+        table.add_row(Text("No NVIDIA GPU detected", style=THEME["warn_name"]))
         if network is not None:
             table.add_row(_network_row(network))
         return chrome_panel(table, title="Hardware", border_style=THEME["muted_name"])
@@ -447,6 +485,9 @@ def live_hardware_panel(hardware, selected_gpus: Iterable[int] = (), network=Non
         gpus_to_show = [gpu for gpu in hardware.gpus if gpu.index in selected_set]
     else:
         gpus_to_show = list(hardware.gpus)
+
+    if hardware:
+        table.add_row(Text(""))
 
     arrow = glyph("\u25b8", ">")
     for gpu in gpus_to_show:

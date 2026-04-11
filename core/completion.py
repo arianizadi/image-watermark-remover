@@ -170,14 +170,9 @@ def ask_select(
     q = _questionary()
     if q is not None and is_interactive_tty():
         _flush_console()
-        console = get_console()
-        console.print(f"\n[bold {THEME['primary_name']}]{title}[/]")
 
         choices = []
         for opt in normalized:
-            title_parts: list[tuple[str, str]] = [
-                ("class:highlighted" if False else "", opt.label),
-            ]
             label = opt.label
             if opt.detail:
                 label = f"{opt.label}  \u2014  {opt.detail}" if supports_unicode() else f"{opt.label}  -  {opt.detail}"
@@ -214,8 +209,7 @@ def ask_checkbox(
     q = _questionary()
     if q is not None and is_interactive_tty():
         _flush_console()
-        console = get_console()
-        console.print(f"\n[bold {THEME['primary_name']}]{title}[/]")
+        q.print(f"\n{title}", style=f"bold fg:{THEME['primary']}")
 
         choices = []
         for opt in normalized:

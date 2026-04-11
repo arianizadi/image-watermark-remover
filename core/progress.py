@@ -237,11 +237,21 @@ class SuiteProgress:
             except Exception:
                 net_sample = None
             try:
+                from core.hardware import read_cpu_usage, read_ram_usage
+
+                cpu_usage = read_cpu_usage(sample_ms=100)
+                ram_usage = read_ram_usage()
+            except Exception:
+                cpu_usage = None
+                ram_usage = None
+            try:
                 self._layout["sidebar"].update(
                     live_hardware_panel(
                         self._current_hardware(),
                         self._selected_gpus,
                         network=net_sample,
+                        cpu_usage=cpu_usage,
+                        ram_usage=ram_usage,
                     )
                 )
             except KeyError:

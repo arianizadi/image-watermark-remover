@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from core.hardware import gpu_is_busy, recommend_gpu_ids
+from core.hardware import gpu_is_busy, read_ram_usage, recommend_gpu_ids
 from core.types import AppConfig, GPUInfo, HardwareProfile
 
 
@@ -59,7 +60,23 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(gpu_ids, [1])
         self.assertTrue(any("GPU 0" in reason for reason in reasons))
 
+    def test_read_ram_usage_parses_meminfo(self) -> None:
+        with (
+            patch("core.hardware.Path.exists", return_value=True),
+            patch(
+                "core.hardware.Path.read_text",
+                return_value="MemTotal: 1048576 kB\nMemAvailable: 524288 kB\n",
+            ),
+        ):
+            usage = read_ram_usage()
+
+        self.assertIsNotNone(usage)
+        assert usage is not None
+        self.assertAlmostEqual(usage.total_gb, 1.0, places=3)
+        self.assertAlmostEqual(usage.used_gb, 0.5, places=3)
+        self.assertAlmostEqual(usage.available_gb, 0.5, places=3)
+        self.assertAlmostEqual(usage.used_fraction, 0.5, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()
-
