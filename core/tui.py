@@ -600,6 +600,42 @@ def models_panel(summaries, claimed_bytes: int, total_bytes: int) -> Panel:
     )
 
 
+def qwen_build_guide_panel(entries, runnable_status_text: str = "works in app now") -> Panel:
+    """Render the Qwen Build Guide as a reference table.
+
+    `entries` is an iterable of `QwenBuildGuideEntry`-shaped objects with `label`,
+    `approx_size`, `status`, `repo_id`, and `summary` fields.
+    """
+    table = Table.grid(padding=(0, 2), expand=True)
+    table.add_column(style=f"bold {THEME['primary_name']}", no_wrap=True)
+    table.add_column(style=THEME["muted_name"], no_wrap=True)
+    table.add_column(no_wrap=True)
+    table.add_column(ratio=1)
+
+    for entry in entries:
+        is_runnable = entry.status == runnable_status_text
+        status_style = f"bold {THEME['success_name']}" if is_runnable else THEME["warn_name"]
+        label_text = Text(entry.label, style=f"bold {THEME['primary_name']}" if is_runnable else f"bold {THEME['muted_name']}")
+        size_text = Text(entry.approx_size, style=THEME["muted_name"])
+        status_text = Text(entry.status, style=status_style)
+        body_lines = [
+            Text(entry.repo_id, style=f"bold {THEME['accent_name']}" if is_runnable else THEME["muted_name"]),
+            Text(entry.summary, style=THEME["muted_name"]),
+        ]
+        table.add_row(label_text, size_text, status_text, Group(*body_lines))
+        table.add_row(Text(""), Text(""), Text(""), Text(""))
+
+    footer = Text(
+        "HF-curated size hints. Rows marked 'works in app now' are selectable here; other rows still need the listed backend or a compatible task.",
+        style=f"italic {THEME['muted_name']}",
+    )
+    return chrome_panel(
+        Group(table, footer),
+        title="Qwen Build Guide",
+        border_style=THEME["primary_name"],
+    )
+
+
 def disk_shortage_panel(label: str, estimated_bytes: int, free_bytes: int, cache_path: Path | str) -> Panel:
     from core.cache_inventory import format_bytes
 

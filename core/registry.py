@@ -33,6 +33,8 @@ def list_candidates(
         if task not in adapter.spec.tasks:
             continue
         for variant in adapter.spec.variants:
+            if not adapter.supports_variant_for_task(task, variant):
+                continue
             availability = adapter.availability(variant, hardware, config.allow_experimental_models)
             if not availability.visible or not availability.runnable:
                 hidden.append(f"{adapter.spec.label}/{variant.label}: {availability.reason}")

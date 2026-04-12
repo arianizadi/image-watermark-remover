@@ -30,6 +30,7 @@ class SelectOption:
     value: str
     label: str
     detail: str = ""
+    disabled: str | None = None
 
 
 def _questionary():
@@ -176,12 +177,20 @@ def ask_select(
             label = opt.label
             if opt.detail:
                 label = f"{opt.label}  \u2014  {opt.detail}" if supports_unicode() else f"{opt.label}  -  {opt.detail}"
-            choices.append(q.Choice(title=label, value=opt.value))
+            choices.append(q.Choice(title=label, value=opt.value, disabled=opt.disabled))
+
+        # Make sure the default index points at a runnable (non-disabled) entry.
+        picker_default = choices[default_index].value
+        if normalized[default_index].disabled:
+            for idx, opt in enumerate(normalized):
+                if not opt.disabled:
+                    picker_default = choices[idx].value
+                    break
 
         question = q.select(
             prompt,
             choices=choices,
-            default=choices[default_index].value,
+            default=picker_default,
             qmark=_qmark(),
             style=get_questionary_style(),
             instruction="(\u2191\u2193 navigate, enter select, esc back)"
@@ -373,17 +382,24 @@ def _legacy_ask_select(
         table.add_column("Option", style="bold")
         table.add_column("Details")
         for index, option in enumerate(normalized, start=1):
-            note = "default" if index - 1 == default_index else ""
-            detail = option.detail
-            if note:
-                detail = f"{detail} | {note}" if detail else note
-            table.add_row(str(index), option.label, detail)
+            parts = [option.detail] if option.detail else []
+            if index - 1 == default_index and not option.disabled:
+                parts.append("default")
+            if option.disabled:
+                parts.append(f"unavailable: {option.disabled}")
+            detail = " | ".join(parts)
+            row_style = "dim" if option.disabled else ""
+            table.add_row(str(index), option.label, detail, style=row_style or None)
         console.print(table)
         raw = ask_text(prompt, default=str(default_index + 1)).strip()
         if raw.isdigit():
             selection = int(raw)
             if 1 <= selection <= len(normalized):
-                return normalized[selection - 1].value
+                chosen = normalized[selection - 1]
+                if chosen.disabled:
+                    console.print(f"[yellow]That option is unavailable: {chosen.disabled}[/yellow]")
+                    continue
+                return chosen.value
         console.print(f"[yellow]Choose a number from 1 to {len(normalized)}.[/yellow]")
 
 

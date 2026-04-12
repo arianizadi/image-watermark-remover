@@ -55,6 +55,13 @@ class ModelSpec:
 
 
 @dataclass(frozen=True)
+class HFDownloadSpec:
+    repo_id: str
+    repo_type: str = "model"
+    filenames: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class TaskSpec:
     key: str
     label: str

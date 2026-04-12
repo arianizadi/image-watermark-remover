@@ -9,6 +9,7 @@ The suite is built around one entrypoint, `main.py`, and a registry of model ada
 - `qwen_image_edit`
   - Tasks: `watermark_remove`, `image_edit`
   - Model: [Qwen/Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511)
+  - Variants: full BF16 offload, Lightning 4-step LoRA, Nunchaku INT4 r32/r128, GGUF Q3_K_S/Q5_K_S
 - `omnigen_composite`
   - Tasks: `image_composite_two_refs`
   - Model: [Shitao/OmniGen-v1-diffusers](https://huggingface.co/Shitao/OmniGen-v1-diffusers)
@@ -28,6 +29,11 @@ pip install -r requirements.txt
 ```
 
 InstantID and PhotoMaker V2 now have real runners, but they still rely on the optional computer-vision dependencies in `requirements.txt` and the first-time model downloads from Hugging Face.
+
+Optional Qwen backends:
+
+- GGUF variants work after `pip install -r requirements.txt`; the loader now depends on the `gguf` package and Diffusers 0.36.0+.
+- Nunchaku variants require the official Nunchaku wheel that matches your Python, Torch, and CUDA stack. Follow the install instructions at `nunchaku.tech`. Do not install the unrelated `nunchaku` package from PyPI.
 
 ## First run
 
@@ -57,6 +63,7 @@ The wizard supports:
 - reviewing hardware and registered models before running anything
 - friendly error panels instead of Python tracebacks
 - live progress bars for stages, item counts, and denoising steps when the model pipeline exposes callbacks
+- a Qwen build guide that now enables Nunchaku and GGUF image-edit variants when their backends are installed
 
 Non-interactive examples:
 
@@ -103,3 +110,4 @@ Then register it in `core/registry.py`.
 - Output runs go into timestamped directories under `output/` by default.
 - The default interactive input folder is `input/`.
 - GPU lock files live under `.suite_state/gpu_locks/`.
+- Quantized Qwen variants are currently wired for `image_edit`. `watermark_remove` still uses the full 2511 model plus the remover LoRA.

@@ -29,7 +29,9 @@ from core.prompts import load_template
 from core.registry import build_registry, get_adapter_by_key, list_candidates
 from core.runtime import ensure_output_dir, write_manifest
 from core.tasks import TASKS, expand_inputs, get_candidate_tasks
-from core.types import AppConfig, CandidateModel, RunRequest, TaskSpec
+from core.types import AppConfig, CandidateModel, HFDownloadSpec, RunRequest, TaskSpec
+from models.qwen_image_edit.catalog import QWEN_BUILD_GUIDE
+from models.qwen_image_edit.backends import qwen_backend_install_hint, qwen_backend_ready
 
 
 RECOMMENDED_MODEL_BY_TASK = {
@@ -409,6 +411,11 @@ def _settings_menu(current_inputs, hardware, config, state: tui.SessionState) ->
                         f"Live layer tracing: {'on' if config.enable_live_layer_tracing else 'off'}",
                         "Experimental per-layer hook tracing. Significantly slower when enabled.",
                     ),
+                    SelectOption(
+                        "qwen-builds",
+                        "Qwen builds",
+                        "Curated smaller HF builds, size hints, and current app support status.",
+                    ),
                     SelectOption("hardware", "View hardware", "CPU, GPU, network diagnostics"),
                     SelectOption("back", "Back", "Return to the main menu"),
                 ],
@@ -433,9 +440,33 @@ def _settings_menu(current_inputs, hardware, config, state: tui.SessionState) ->
             config = replace(config, enable_live_layer_tracing=next_value)
             save_config(config)
             continue
+        if action == "qwen-builds":
+            _run_qwen_build_guide(config, hardware, state)
+            continue
         if action == "hardware":
             _run_hardware_view(config, hardware, state)
             continue
+
+
+def _run_qwen_build_guide(config, hardware, state) -> None:
+    console = get_console()
+    _redraw(config, hardware, state)
+    console.print(tui.qwen_build_guide_panel(_qwen_build_entries()))
+    press_to_continue()
+
+
+def _qwen_build_entries(task: str | None = None):
+    entries = []
+    for entry in QWEN_BUILD_GUIDE:
+        status = entry.status
+        if task == "watermark_remove" and entry.variant_key != "bf16-sequential-offload":
+            status = "image_edit only"
+        elif qwen_backend_ready(entry.variant_key):
+            status = "works in app now"
+        else:
+            status = qwen_backend_install_hint(entry.variant_key) or entry.status
+        entries.append(replace(entry, status=status))
+    return tuple(entries)
 
 
 def _prompt_input_path(current_inputs: list[str]) -> list[str]:
@@ -484,6 +515,10 @@ def _choose_candidate(
     if not interactive:
         return recommended
 
+    qwen_candidates = [c for c in candidates if c.model_key == "qwen_image_edit"]
+    if qwen_candidates and all(c.model_key == "qwen_image_edit" for c in candidates):
+        return _choose_qwen_variant(qwen_candidates, task)
+
     selected_value = ask_select(
         title="Compatible Models",
         prompt="Choose model",
@@ -502,6 +537,53 @@ def _choose_candidate(
         default_index=candidates.index(recommended),
     )
     return candidates[int(selected_value)]
+
+
+def _choose_qwen_variant(candidates: list[CandidateModel], task: str) -> CandidateModel:
+    """Show the Qwen Build Guide and let the user pick a variant.
+
+    Lists all six entries from `QWEN_BUILD_GUIDE`. Variants that still need an
+    optional backend or do not support the current task appear as disabled rows
+    so the user can still see the full menu.
+    """
+    console = get_console()
+    build_entries = _qwen_build_entries(task=task)
+    console.print(tui.qwen_build_guide_panel(build_entries))
+
+    runnable_by_variant = {candidate.variant.key: candidate for candidate in candidates}
+
+    options: list[SelectOption] = []
+    default_index = 0
+    for index, entry in enumerate(build_entries):
+        disabled_reason: str | None = None
+        if entry.variant_key not in runnable_by_variant:
+            if task == "watermark_remove" and entry.variant_key != "bf16-sequential-offload":
+                disabled_reason = "watermark_remove uses the full 2511 remover LoRA"
+            elif not qwen_backend_ready(entry.variant_key):
+                disabled_reason = qwen_backend_install_hint(entry.variant_key) or "optional backend not installed"
+            else:
+                disabled_reason = "not currently runnable on this system"
+
+        label = entry.label
+        detail = f"{entry.approx_size}  \u2014  {entry.repo_id}"
+        options.append(
+            SelectOption(
+                value=entry.variant_key,
+                label=label,
+                detail=detail,
+                disabled=disabled_reason,
+            )
+        )
+        if disabled_reason is None and default_index == 0:
+            default_index = index
+
+    chosen_variant = ask_select(
+        title="Qwen Build",
+        prompt="Pick a Qwen build",
+        options=options,
+        default_index=default_index,
+    )
+    return runnable_by_variant[chosen_variant]
 
 
 def _prompt_for_prompt(default_prompt: str, interactive: bool) -> str:
@@ -677,34 +759,34 @@ def _ensure_model_downloaded(config, hardware, adapters, prepared, state) -> Non
     Validates disk space first and offers a smart cleanup flow if short.
     """
     from core.cache_inventory import (
-        directory_size,
-        format_bytes,
         hf_cache_disk,
-        repo_cache_path,
-        repo_remote_size,
+        scan_cache,
         summarize_models,
     )
 
     adapter = get_adapter_by_key(adapters, prepared.candidate.model_key)
-    repos = list(adapter.spec.hf_repos)
-    if not repos:
+    downloads = list(adapter.get_hf_downloads(prepared.candidate.variant, task=prepared.task))
+    if not downloads:
+        return
+
+    entries, _ = scan_cache(config)
+    cached_repo_ids = {
+        entry.repo_id for entry in entries if entry.size_bytes >= 10 * 1024 * 1024
+    }
+    if all(_download_spec_is_ready(spec, config, cached_repo_ids) for spec in downloads):
         return
 
     summaries, _, _ = summarize_models(adapters, config)
-    target = next((s for s in summaries if s.model_key == adapter.spec.key), None)
-    if target and target.is_downloaded:
-        return
 
-    # Best-effort total from remote; fall back to spec estimate.
     estimated_bytes = 0
-    per_repo_size: dict[str, int] = {}
-    for repo in repos:
-        remote = repo_remote_size(repo)
+    per_download_size: dict[tuple[str, str, tuple[str, ...]], int] = {}
+    for spec in downloads:
+        remote = _download_spec_remote_size(spec)
         if remote:
-            per_repo_size[repo] = remote
+            per_download_size[_download_spec_key(spec)] = remote
             estimated_bytes += remote
     if estimated_bytes == 0:
-        estimated_bytes = int(adapter.spec.estimated_download_gb * (1024 ** 3))
+        estimated_bytes = int(adapter.get_estimated_download_gb(prepared.candidate.variant, task=prepared.task) * (1024 ** 3))
 
     disk = hf_cache_disk(config)
     if disk is None:
@@ -729,8 +811,8 @@ def _ensure_model_downloaded(config, hardware, adapters, prepared, state) -> Non
         hardware=hardware,
         state=state,
         adapter=adapter,
-        repos=repos,
-        per_repo_size=per_repo_size,
+        downloads=downloads,
+        per_download_size=per_download_size,
         total_bytes=estimated_bytes,
     )
 
@@ -824,8 +906,76 @@ def _handle_disk_shortage(config, hardware, adapters, state, label, estimated_by
         summaries, _, _ = _summarize(adapters, config)
 
 
-def _run_download_view(config, hardware, state, adapter, repos, per_repo_size, total_bytes) -> None:
-    """Pre-fetch each HF repo with a rich.live progress view: bar, rate, ETA."""
+def _download_spec_key(spec: HFDownloadSpec) -> tuple[str, str, tuple[str, ...]]:
+    return spec.repo_type, spec.repo_id, spec.filenames
+
+
+def _download_spec_label(spec: HFDownloadSpec) -> str:
+    if len(spec.filenames) == 1:
+        return f"{spec.repo_id} / {spec.filenames[0]}"
+    if spec.filenames:
+        return f"{spec.repo_id} ({len(spec.filenames)} files)"
+    return spec.repo_id
+
+
+def _download_spec_is_ready(spec: HFDownloadSpec, config, cached_repo_ids: set[str]) -> bool:
+    if not spec.filenames:
+        return spec.repo_id in cached_repo_ids
+
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError:
+        return False
+
+    for filename in spec.filenames:
+        try:
+            hf_hub_download(
+                repo_id=spec.repo_id,
+                filename=filename,
+                repo_type=spec.repo_type,
+                cache_dir=str(config.model_cache_dir) if config.model_cache_dir else None,
+                local_files_only=True,
+            )
+        except Exception:
+            return False
+    return True
+
+
+def _download_spec_remote_size(spec: HFDownloadSpec) -> int | None:
+    try:
+        from huggingface_hub import HfApi
+    except ImportError:
+        return None
+
+    try:
+        info = HfApi().repo_info(spec.repo_id, repo_type=spec.repo_type, files_metadata=True)
+    except Exception:
+        return None
+
+    siblings = getattr(info, "siblings", []) or []
+    if not spec.filenames:
+        total = 0
+        for sibling in siblings:
+            size = getattr(sibling, "size", None)
+            if size:
+                total += int(size)
+        return total or None
+
+    wanted = set(spec.filenames)
+    total = 0
+    for sibling in siblings:
+        sibling_name = getattr(sibling, "rfilename", None) or getattr(sibling, "path", None) or getattr(sibling, "filename", None)
+        size = getattr(sibling, "size", None)
+        if sibling_name in wanted and size:
+            total += int(size)
+            wanted.discard(sibling_name)
+    if wanted:
+        return None
+    return total or None
+
+
+def _run_download_view(config, hardware, state, adapter, downloads, per_download_size, total_bytes) -> None:
+    """Pre-fetch each HF repo or selected repo file with a rich.live progress view."""
     import threading
     import time
 
@@ -869,7 +1019,7 @@ def _run_download_view(config, hardware, state, adapter, repos, per_repo_size, t
         Text.assemble(
             ("Downloading model: ", tui.THEME["muted_name"]),
             (adapter.spec.label, f"bold {tui.THEME['primary_name']}"),
-            (f"   \u2022   {len(repos)} repo(s)   \u2022   ~{total_bytes / (1024**3):.1f} GiB", tui.THEME["muted_name"]),
+            (f"   \u2022   {len(downloads)} asset(s)   \u2022   ~{total_bytes / (1024**3):.1f} GiB", tui.THEME["muted_name"]),
         ),
         title="Model Download",
         border_style=tui.THEME["accent_name"],
@@ -877,16 +1027,19 @@ def _run_download_view(config, hardware, state, adapter, repos, per_repo_size, t
 
     error_box: dict[str, Exception | None] = {"error": None}
 
-    def worker(repo: str):
+    def worker(spec: HFDownloadSpec):
         try:
             kwargs = {
-                "repo_id": repo,
+                "repo_id": spec.repo_id,
+                "repo_type": spec.repo_type,
                 "resume_download": True,
                 "tqdm_class": None,
             }
             cache_dir = getattr(config, "model_cache_dir", None)
             if cache_dir:
                 kwargs["cache_dir"] = str(cache_dir)
+            if spec.filenames:
+                kwargs["allow_patterns"] = list(spec.filenames)
             snapshot_download(**kwargs)
         except Exception as exc:
             error_box["error"] = exc
@@ -899,13 +1052,16 @@ def _run_download_view(config, hardware, state, adapter, repos, per_repo_size, t
         )
 
     with Live(render(), console=console, refresh_per_second=4, screen=False) as live:
-        for repo in repos:
-            remote_total = per_repo_size.get(repo, int(total_bytes / max(len(repos), 1)))
-            cache_path = repo_cache_path(repo, config=config)
+        for spec in downloads:
+            error_box["error"] = None
+            spec_key = _download_spec_key(spec)
+            label = _download_spec_label(spec)
+            remote_total = per_download_size.get(spec_key, int(total_bytes / max(len(downloads), 1)))
+            cache_path = repo_cache_path(spec.repo_id, repo_type=spec.repo_type, config=config)
             initial = directory_size(cache_path) if cache_path else 0
-            task_id = progress.add_task(repo, total=remote_total, completed=0)
+            task_id = progress.add_task(label, total=remote_total, completed=0)
 
-            thread = threading.Thread(target=worker, args=(repo,), daemon=True)
+            thread = threading.Thread(target=worker, args=(spec,), daemon=True)
             thread.start()
             while thread.is_alive():
                 if cache_path:
@@ -915,7 +1071,7 @@ def _run_download_view(config, hardware, state, adapter, repos, per_repo_size, t
                 time.sleep(0.3)
             thread.join()
             if error_box["error"] is not None:
-                raise RuntimeError(f"Download failed for {repo}: {error_box['error']}")
+                raise RuntimeError(f"Download failed for {label}: {error_box['error']}")
             progress.update(task_id, completed=remote_total)
             live.update(render())
 
