@@ -1,0 +1,15 @@
+# Tested one-command install for the official Nunchaku backend on:
+# - Linux x86_64
+# - Python 3.11
+# - CUDA 12.4
+#
+# This keeps the base requirements portable while giving users a concrete,
+# working path for the Nunchaku INT4 Qwen variants used in this repo.
+
+-r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu124
+
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+torchaudio==2.6.0+cu124
+nunchaku @ https://huggingface.co/nunchaku-tech/nunchaku/resolve/main/nunchaku-1.0.1+torch2.6-cp311-cp311-linux_x86_64.whl ; python_version == "3.11" and platform_system == "Linux" and platform_machine == "x86_64"

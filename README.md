@@ -30,10 +30,19 @@ pip install -r requirements.txt
 
 InstantID and PhotoMaker V2 now have real runners, but they still rely on the optional computer-vision dependencies in `requirements.txt` and the first-time model downloads from Hugging Face.
 
+Tested one-command Nunchaku install for Linux x86_64 / Python 3.11 / CUDA 12.4:
+
+```bash
+pip install -r requirements-nunchaku-cu124-py311.txt
+```
+
 Optional Qwen backends:
 
 - GGUF variants work after `pip install -r requirements.txt`; the loader now depends on the `gguf` package and Diffusers 0.36.0+.
-- Nunchaku variants require the official Nunchaku wheel that matches your Python, Torch, and CUDA stack. Follow the install instructions at `nunchaku.tech`. Do not install the unrelated `nunchaku` package from PyPI.
+- Nunchaku variants require the official Nunchaku wheel that matches your Python, Torch, and CUDA stack. Do not install the unrelated `nunchaku` package from PyPI.
+- For the tested stack in this repo, use `requirements-nunchaku-cu124-py311.txt`. It installs `torch==2.6.0+cu124`, `torchvision==0.21.0+cu124`, `torchaudio==2.6.0+cu124`, and the official `nunchaku-1.0.1+torch2.6-cp311-cp311-linux_x86_64.whl`.
+- If your machine uses a different Python, Torch, CUDA, or OS combination, install `requirements.txt` first and then install the matching official wheel from `nunchaku.tech` / the Nunchaku releases page.
+- Nunchaku INT4 r32: 11.5 GiB file. Install the official Nunchaku wheel to enable this build.
 
 ## First run
 

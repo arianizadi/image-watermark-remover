@@ -1,4 +1,7 @@
-torch
+# Base dependencies for the suite.
+# For the tested Nunchaku setup on Linux x86_64 / Python 3.11 / CUDA 12.4,
+# use requirements-nunchaku-cu124-py311.txt instead.
+torch>=2.6,<2.7
 diffusers>=0.36.0
 transformers>=4.57.0
 accelerate>=1.10.0
@@ -10,7 +13,7 @@ opencv-python
 insightface
 onnxruntime
 einops
-torchvision
+torchvision>=0.21,<0.22
 peft
 imageio
 imageio-ffmpeg
